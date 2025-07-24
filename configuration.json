@@ -1,0 +1,73 @@
+{
+  "client_id": {
+    "description": "Outreach OAuth 2.0 client ID",
+    "type": "string",
+    "required": true
+  },
+  "client_secret": {
+    "description": "Outreach OAuth 2.0 client secret",
+    "type": "string",
+    "required": true,
+    "secret": true
+  },
+  "access_token": {
+    "description": "Outreach OAuth 2.0 access token (auto-generated)",
+    "type": "string",
+    "required": false,
+    "secret": true
+  },
+  "refresh_token": {
+    "description": "Outreach OAuth 2.0 refresh token (auto-generated)",
+    "type": "string",
+    "required": false,
+    "secret": true
+  },
+  "outreach_api_base_url": {
+    "description": "Outreach API base URL",
+    "type": "string",
+    "default": "https://api.outreach.io/api/v2",
+    "required": false
+  },
+  "sync_prospects": {
+    "description": "Whether to sync prospects/contacts (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
+  },
+  "sync_accounts": {
+    "description": "Whether to sync accounts/companies (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
+  },
+  "sync_opportunities": {
+    "description": "Whether to sync opportunities/deals (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
+  },
+  "sync_activities": {
+    "description": "Whether to sync activities (emails, calls, tasks) (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
+  },
+  "sync_sequences": {
+    "description": "Whether to sync sequences/cadences (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
+  },
+  "page_size": {
+    "description": "Number of records to fetch per API request",
+    "type": "string",
+    "default": "100",
+    "required": false
+  },
+  "rate_limit_requests_per_minute": {
+    "description": "Rate limit for API requests per minute",
+    "type": "string",
+    "default": "60",
+    "required": false
+  }
+}
