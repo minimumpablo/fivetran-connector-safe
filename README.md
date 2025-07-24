@@ -119,17 +119,97 @@ The connector syncs the following data types:
 
 ## Deployment with Fivetran
 
+### Initial Deployment
+
 Once you have Python 3.9-3.12 and the Fivetran SDK installed:
 
 ```bash
 # Install Fivetran SDK
 pip install fivetran-connector-sdk
 
+# Create deployment configuration (don't commit this!)
+echo '{
+  "client_id": "your_client_id",
+  "client_secret": "your_client_secret",
+  "access_token": "your_access_token",
+  "refresh_token": "your_refresh_token",
+  "sync_prospects": "true",
+  "sync_accounts": "true",
+  "page_size": "100"
+}' > deploy_config.json
+
 # Deploy to Fivetran
 fivetran deploy --api-key <BASE64_API_KEY> \
                 --destination <DESTINATION_NAME> \
-                --connection <CONNECTION_NAME>
+                --connection <CONNECTION_NAME> \
+                --configuration deploy_config.json
+
+# Clean up secrets
+rm deploy_config.json
 ```
+
+### Managing Updates & Redeployment
+
+#### Development Workflow
+```bash
+# 1. Make changes to connector code
+vim connector.py
+vim configuration.json
+
+# 2. Test changes locally
+echo '{"client_id": "test_id", ...}' > test_config.json
+fivetran debug . --configuration test_config.json
+rm test_config.json
+
+# 3. Commit changes
+git add .
+git commit -m "Add new feature or fix bug"
+git push origin main
+```
+
+#### Deploying Updates
+```bash
+# Create deployment config with real values (don't commit!)
+echo '{
+  "client_id": "real_client_id",
+  "client_secret": "real_client_secret",
+  "access_token": "current_access_token",
+  "refresh_token": "current_refresh_token",
+  ...
+}' > deploy_config.json
+
+# Deploy to the SAME connection (this updates existing connector)
+fivetran deploy \
+  --api-key <BASE64_API_KEY> \
+  --destination <DESTINATION_NAME> \
+  --connection <SAME_CONNECTION_NAME> \
+  --configuration deploy_config.json
+
+# Clean up secrets
+rm deploy_config.json
+```
+
+#### Key Points for Updates
+
+✅ **Same Connection ID**: Always use the same `--connection` name to update (not create new)  
+✅ **Zero Downtime**: Fivetran handles seamless updates  
+✅ **State Preservation**: Sync cursors and history are maintained  
+✅ **Rollback Support**: Fivetran manages version control automatically  
+
+#### Common Update Scenarios
+
+- **Bug fixes**: Fix data transformation issues
+- **New endpoints**: Add more Outreach data types  
+- **Performance improvements**: Optimize API calls
+- **Configuration changes**: Add new sync options
+
+#### Dashboard Management
+
+After deployment, manage your connector at:
+- **Connection URL**: `https://fivetran.com/dashboard/connectors/<connection_id>/status`
+- **Monitor updates**: Check sync logs after deployment
+- **Pause/Resume**: Control syncing during updates if needed
+- **OAuth tokens**: Update through Fivetran UI when they expire
 
 ## Development
 
