@@ -210,26 +210,31 @@ class OutreachConnector:
             raise
     
     def _apply_date_filters(self, params: Dict) -> Dict:
-        """Apply start/end date filters to API parameters."""
-        if self.sync_start_date:
+        """Apply start/end date filters to API parameters using Outreach API format."""
+        if self.sync_start_date or self.sync_end_date:
             try:
-                # Convert to ISO format for Outreach API
-                start_date = datetime.strptime(self.sync_start_date, '%Y-%m-%d')
-                params['filter[createdAt]'] = f"gte:{start_date.isoformat()}Z"
-            except ValueError:
-                self.logger.warning(f"Invalid sync_start_date format: {self.sync_start_date}")
-        
-        if self.sync_end_date:
-            try:
-                end_date = datetime.strptime(self.sync_end_date, '%Y-%m-%d')
-                # Combine with existing filter if present
-                existing_filter = params.get('filter[createdAt]', '')
-                if existing_filter:
-                    params['filter[createdAt]'] = f"{existing_filter},lte:{end_date.isoformat()}Z"
-                else:
-                    params['filter[createdAt]'] = f"lte:{end_date.isoformat()}Z"
-            except ValueError:
-                self.logger.warning(f"Invalid sync_end_date format: {self.sync_end_date}")
+                # Build date range filter using Outreach API format: start_date..end_date
+                start_part = "neginf"  # negative infinity (no start limit)
+                end_part = "inf"       # positive infinity (no end limit)
+                
+                if self.sync_start_date:
+                    # Validate and format start date
+                    start_date = datetime.strptime(self.sync_start_date, '%Y-%m-%d')
+                    start_part = start_date.strftime('%Y-%m-%d')
+                
+                if self.sync_end_date:
+                    # Validate and format end date
+                    end_date = datetime.strptime(self.sync_end_date, '%Y-%m-%d')
+                    end_part = end_date.strftime('%Y-%m-%d')
+                
+                # Create date range filter: start..end
+                date_range = f"{start_part}..{end_part}"
+                params['filter[createdAt]'] = date_range
+                
+                self.logger.info(f"Applied date filter: filter[createdAt]={date_range}")
+                
+            except ValueError as e:
+                self.logger.warning(f"Invalid date format in sync_start_date or sync_end_date: {e}")
         
         return params
     
@@ -440,10 +445,18 @@ class OutreachConnector:
         params = {}
         if state.get('accounts_cursor'):
             params['page[after]'] = state['accounts_cursor']
+        else:
+            # Apply date filters for initial sync only
+            params = self._apply_date_filters(params)
         
         try:
-            for record in self._paginate('/accounts', params):
-                transformed = self._transform_record(record, 'accounts')
+            records = self._paginate('/accounts', params)
+            limited_records = self._apply_record_limit(records, 'accounts')
+            
+            for record in limited_records:
+                # Apply custom field filtering
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'accounts')
                 yield {
                     'table': 'accounts',
                     'data': transformed,
@@ -471,10 +484,18 @@ class OutreachConnector:
         params = {}
         if state.get('opportunities_cursor'):
             params['page[after]'] = state['opportunities_cursor']
+        else:
+            # Apply date filters for initial sync only
+            params = self._apply_date_filters(params)
         
         try:
-            for record in self._paginate('/opportunities', params):
-                transformed = self._transform_record(record, 'opportunities')
+            records = self._paginate('/opportunities', params)
+            limited_records = self._apply_record_limit(records, 'opportunities')
+            
+            for record in limited_records:
+                # Apply custom field filtering
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'opportunities')
                 yield {
                     'table': 'opportunities',
                     'data': transformed,
@@ -554,10 +575,18 @@ class OutreachConnector:
         params = {}
         if state.get('sequences_cursor'):
             params['page[after]'] = state['sequences_cursor']
+        else:
+            # Apply date filters for initial sync only
+            params = self._apply_date_filters(params)
         
         try:
-            for record in self._paginate('/sequences', params):
-                transformed = self._transform_record(record, 'sequences')
+            records = self._paginate('/sequences', params)
+            limited_records = self._apply_record_limit(records, 'sequences')
+            
+            for record in limited_records:
+                # Apply custom field filtering
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'sequences')
                 yield {
                     'table': 'sequences',
                     'data': transformed,
