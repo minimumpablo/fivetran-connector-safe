@@ -67,6 +67,17 @@ class OutreachConnector:
         self.enable_activities = sync_activities_str.lower() == 'true' if isinstance(sync_activities_str, str) else bool(sync_activities_str)
         self.enable_sequences = sync_sequences_str.lower() == 'true' if isinstance(sync_sequences_str, str) else bool(sync_sequences_str)
         
+        # Data filtering configuration
+        self.sync_start_date = configuration.get('sync_start_date', '2024-01-01')
+        self.sync_end_date = configuration.get('sync_end_date', '')
+        self.max_records_per_table = int(configuration.get('max_records_per_table', '0'))
+        self.include_custom_fields = configuration.get('include_custom_fields', 'true').lower() == 'true'
+        
+        # Activity-specific filtering
+        self.sync_emails = configuration.get('sync_emails', 'true').lower() == 'true'
+        self.sync_calls = configuration.get('sync_calls', 'true').lower() == 'true'
+        self.sync_tasks = configuration.get('sync_tasks', 'true').lower() == 'true'
+        
         # Rate limiting
         self.last_request_time = 0
         self.min_request_interval = 60.0 / self.rate_limit  # seconds between requests
@@ -198,6 +209,57 @@ class OutreachConnector:
             self.logger.error(f"API request failed for {url}: {e}")
             raise
     
+    def _apply_date_filters(self, params: Dict) -> Dict:
+        """Apply start/end date filters to API parameters."""
+        if self.sync_start_date:
+            try:
+                # Convert to ISO format for Outreach API
+                start_date = datetime.strptime(self.sync_start_date, '%Y-%m-%d')
+                params['filter[createdAt]'] = f"gte:{start_date.isoformat()}Z"
+            except ValueError:
+                self.logger.warning(f"Invalid sync_start_date format: {self.sync_start_date}")
+        
+        if self.sync_end_date:
+            try:
+                end_date = datetime.strptime(self.sync_end_date, '%Y-%m-%d')
+                # Combine with existing filter if present
+                existing_filter = params.get('filter[createdAt]', '')
+                if existing_filter:
+                    params['filter[createdAt]'] = f"{existing_filter},lte:{end_date.isoformat()}Z"
+                else:
+                    params['filter[createdAt]'] = f"lte:{end_date.isoformat()}Z"
+            except ValueError:
+                self.logger.warning(f"Invalid sync_end_date format: {self.sync_end_date}")
+        
+        return params
+    
+    def _should_include_custom_fields(self, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Filter out custom fields if not enabled."""
+        if self.include_custom_fields:
+            return record
+        
+        # Remove custom fields (typically start with 'custom')
+        filtered_record = {}
+        for key, value in record.items():
+            if not key.startswith('custom'):
+                filtered_record[key] = value
+        
+        return filtered_record
+    
+    def _apply_record_limit(self, records: Iterator[Dict[str, Any]], table_name: str) -> Iterator[Dict[str, Any]]:
+        """Apply per-table record limits."""
+        if self.max_records_per_table <= 0:
+            yield from records
+            return
+        
+        count = 0
+        for record in records:
+            if count >= self.max_records_per_table:
+                self.logger.info(f"Reached record limit ({self.max_records_per_table}) for table {table_name}")
+                break
+            yield record
+            count += 1
+
     def _paginate(self, endpoint: str, params: Optional[Dict] = None) -> Iterator[Dict[str, Any]]:
         """Paginate through API results."""
         if params is None:
@@ -339,10 +401,18 @@ class OutreachConnector:
         params = {}
         if state.get('prospects_cursor'):
             params['page[after]'] = state['prospects_cursor']
+        else:
+            # Apply date filters for initial sync only
+            params = self._apply_date_filters(params)
         
         try:
-            for record in self._paginate('/prospects', params):
-                transformed = self._transform_record(record, 'prospects')
+            records = self._paginate('/prospects', params)
+            limited_records = self._apply_record_limit(records, 'prospects')
+            
+            for record in limited_records:
+                # Apply custom field filtering
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'prospects')
                 yield {
                     'table': 'prospects',
                     'data': transformed,
@@ -427,10 +497,16 @@ class OutreachConnector:
             self.logger.warning("No access token provided, skipping activities sync")
             return
         
-        activity_types = ['calls', 'emails', 'tasks']
+        # Map activity types to their config flags
+        activity_configs = {
+            'calls': self.sync_calls,
+            'emails': self.sync_emails, 
+            'tasks': self.sync_tasks
+        }
         
-        for activity_type in activity_types:
-            if not self.config.get(f'sync_{activity_type}', 'true').lower() == 'true':
+        for activity_type, is_enabled in activity_configs.items():
+            if not is_enabled:
+                self.logger.info(f"Skipping {activity_type} sync (disabled in config)")
                 continue
             
             self.logger.info(f"Starting {activity_type} sync")
@@ -439,10 +515,18 @@ class OutreachConnector:
             cursor_key = f'{activity_type}_cursor'
             if state.get(cursor_key):
                 params['page[after]'] = state[cursor_key]
+            else:
+                # Apply date filters for initial sync only
+                params = self._apply_date_filters(params)
             
             try:
-                for record in self._paginate(f'/{activity_type}', params):
-                    transformed = self._transform_record(record, activity_type)
+                records = self._paginate(f'/{activity_type}', params)
+                limited_records = self._apply_record_limit(records, activity_type)
+                
+                for record in limited_records:
+                    # Apply custom field filtering
+                    filtered_record = self._should_include_custom_fields(record)
+                    transformed = self._transform_record(filtered_record, activity_type)
                     yield {
                         'table': activity_type,
                         'data': transformed,

@@ -69,5 +69,46 @@
     "type": "string",
     "default": "60",
     "required": false
+  },
+  "sync_start_date": {
+    "description": "Start date for historical sync (YYYY-MM-DD format)",
+    "type": "string",
+    "default": "2024-01-01",
+    "required": false
+  },
+  "sync_end_date": {
+    "description": "End date for sync (YYYY-MM-DD format, leave empty for ongoing sync)",
+    "type": "string",
+    "required": false
+  },
+  "max_records_per_table": {
+    "description": "Maximum records to sync per table (0 = unlimited)",
+    "type": "string",
+    "default": "0",
+    "required": false
+  },
+  "include_custom_fields": {
+    "description": "Include custom fields in data sync (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
+  },
+  "sync_emails": {
+    "description": "Sync email activities (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
+  },
+  "sync_calls": {
+    "description": "Sync call activities (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
+  },
+  "sync_tasks": {
+    "description": "Sync task activities (true/false)",
+    "type": "string",
+    "default": "true",
+    "required": false
   }
 }
