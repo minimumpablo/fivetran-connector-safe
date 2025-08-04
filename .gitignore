@@ -1,44 +1,17 @@
-# Python
+# Virtual environment
 venv/
 __pycache__/
 *.pyc
-*.pyo
-*.pyd
-.Python
-env/
-pip-log.txt
-pip-delete-this-directory.txt
-.tox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.log
-.git
-.mypy_cache
-.pytest_cache
-.hypothesis
 
-# Fivetran testing artifacts
-files/
-warehouse.db
-state.json
-
-# Secrets and configuration with real values
-secrets.json
+# Configuration files with sensitive data
+deploy_config_*.json
+config_*.json
 *_config.json
-deploy_config.json
-test_config.json
 
-# IDE
+# IDE files
 .vscode/
 .idea/
-*.swp
-*.swo
 
-# OS
+# OS files
 .DS_Store
 Thumbs.db
-EOF < /dev/null
