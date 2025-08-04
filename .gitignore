@@ -5,6 +5,7 @@ __pycache__/
 
 # Configuration files with sensitive data
 deploy_config_*.json
+!deploy_config_example.json
 config_*.json
 *_config.json
 

@@ -1,0 +1,17 @@
+{
+    "client_id": "YOUR_CLIENT_ID_HERE",
+    "client_secret": "YOUR_CLIENT_SECRET_HERE",
+    "access_token": "YOUR_ACCESS_TOKEN_HERE",
+    "refresh_token": "YOUR_REFRESH_TOKEN_HERE",
+    "outreach_api_base_url": "https://api.outreach.io/api/v2",
+    "sync_start_date": "2025-07-01",
+    "sync_prospects": "true",
+    "sync_accounts": "true",
+    "sync_opportunities": "true",
+    "sync_activities": "false",
+    "sync_sequences": "false",
+    "page_size": "50",
+    "max_records_per_table": "100",
+    "include_custom_fields": "false",
+    "rate_limit_requests_per_minute": "60"
+}
