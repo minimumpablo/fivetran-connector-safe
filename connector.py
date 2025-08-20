@@ -12,7 +12,7 @@ import os
 import json
 import time
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Iterator
 from urllib.parse import urljoin
 
@@ -33,9 +33,10 @@ class OutreachConnector:
     for syncing Outreach data to Fivetran destinations.
     """
     
-    def __init__(self, configuration: Dict[str, Any]):
-        """Initialize the connector with configuration."""
+    def __init__(self, configuration: Dict[str, Any], state: Optional[Dict[str, Any]] = None):
+        """Initialize the connector with configuration and state."""
         self.config = configuration
+        self.state = state or {}
         self.session = self._create_session()
         self.logger = logging.getLogger(__name__)
         
@@ -44,43 +45,37 @@ class OutreachConnector:
         self.page_size = int(configuration.get('page_size', '100'))
         self.rate_limit = int(configuration.get('rate_limit_requests_per_minute', '60'))
         
-        # OAuth configuration (following Fivetran standard naming)
+        # OAuth configuration (following Fivetran SDK pattern)
         self.client_id = configuration.get('client_id')
         self.client_secret = configuration.get('client_secret')
-        self.access_token = configuration.get('access_token')
         self.refresh_token = configuration.get('refresh_token')
+        
+        # Access token - initially None, will be obtained via refresh
+        self.access_token = None
         
         # OAuth endpoints
         self.token_endpoint = 'https://api.outreach.io/oauth/token'
-        self.auth_endpoint = 'https://api.outreach.io/oauth/authorize'
         
-        # Sync configuration (convert string to boolean)
-        sync_prospects_str = configuration.get('sync_prospects', 'true')
-        sync_accounts_str = configuration.get('sync_accounts', 'true') 
-        sync_opportunities_str = configuration.get('sync_opportunities', 'true')
-        sync_activities_str = configuration.get('sync_activities', 'true')
-        sync_sequences_str = configuration.get('sync_sequences', 'true')
-        
-        self.enable_prospects = sync_prospects_str.lower() == 'true' if isinstance(sync_prospects_str, str) else bool(sync_prospects_str)
-        self.enable_accounts = sync_accounts_str.lower() == 'true' if isinstance(sync_accounts_str, str) else bool(sync_accounts_str)
-        self.enable_opportunities = sync_opportunities_str.lower() == 'true' if isinstance(sync_opportunities_str, str) else bool(sync_opportunities_str) 
-        self.enable_activities = sync_activities_str.lower() == 'true' if isinstance(sync_activities_str, str) else bool(sync_activities_str)
-        self.enable_sequences = sync_sequences_str.lower() == 'true' if isinstance(sync_sequences_str, str) else bool(sync_sequences_str)
+        # Fixed sync configuration - always sync all 14 tables
+        # No configurable options, always sync everything
+        self.sync_all_tables = configuration.get('sync_all_tables', 'true').lower() == 'true'
         
         # Data filtering configuration
-        self.sync_start_date = configuration.get('sync_start_date', '2024-01-01')
+        # Default to one month ago if no start date specified
+        default_start_date = (datetime.now() - timedelta(days=30)).strftime('%Y-%m-%d')
+        self.sync_start_date = configuration.get('sync_start_date', default_start_date)
         self.sync_end_date = configuration.get('sync_end_date', '')
         self.max_records_per_table = int(configuration.get('max_records_per_table', '0'))
-        self.include_custom_fields = configuration.get('include_custom_fields', 'true').lower() == 'true'
+        self.include_custom_fields = configuration.get('include_custom_fields', 'false').lower() == 'true'
         
-        # Activity-specific filtering
-        self.sync_emails = configuration.get('sync_emails', 'true').lower() == 'true'
-        self.sync_calls = configuration.get('sync_calls', 'true').lower() == 'true'
-        self.sync_tasks = configuration.get('sync_tasks', 'true').lower() == 'true'
+        print(f"🔧 [CONFIG] Fixed 14-table sync: {self.sync_all_tables}")
+        print(f"🔧 [CONFIG] Date filtering: {'Enabled' if self.sync_start_date or self.sync_end_date else 'Disabled'}")
         
         # Rate limiting
         self.last_request_time = 0
         self.min_request_interval = 60.0 / self.rate_limit  # seconds between requests
+        
+        print(f"🔧 [CONFIG] Authentication: {'Refresh token available' if self.refresh_token else 'No tokens'}")
     
     def _create_session(self) -> requests.Session:
         """Create a requests session with retry strategy."""
@@ -100,6 +95,50 @@ class OutreachConnector:
         
         return session
     
+    def get_access_token(self):
+        """Get access token using refresh token, following Fivetran SDK pattern."""
+        if not self.refresh_token:
+            raise ValueError("No refresh token available")
+        
+        if not self.client_id or not self.client_secret:
+            raise ValueError("OAuth client credentials not configured")
+        
+        # Follow exact SDK pattern for POST request
+        auth_data = {
+            "grant_type": "refresh_token",
+            "client_id": self.client_id,
+            "refresh_token": self.refresh_token,
+            "client_secret": self.client_secret
+        }
+        
+        headers = {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Accept': 'application/json'
+        }
+        
+        try:
+            response = self.session.post(
+                self.token_endpoint,
+                data=auth_data,
+                headers=headers,
+                timeout=30
+            )
+            
+            if response.ok:
+                data = response.json()
+                self.access_token = data.get("access_token")
+                if not self.access_token:
+                    raise ValueError("No access token in response")
+                print(f"✅ Successfully refreshed OAuth access token")
+                return self.access_token
+            else:
+                print(f"❌ Token refresh failed: {response.status_code} - {response.text}")
+                raise ValueError(f"Token refresh failed: {response.status_code}")
+                
+        except Exception as e:
+            print(f"❌ Error refreshing token: {e}")
+            raise
+    
     def _rate_limit(self):
         """Ensure we don't exceed rate limits."""
         current_time = time.time()
@@ -111,61 +150,11 @@ class OutreachConnector:
         
         self.last_request_time = time.time()
     
-    def _refresh_access_token(self) -> str:
-        """Refresh the OAuth access token using refresh token."""
-        if not self.refresh_token:
-            raise ValueError("No refresh token available for token refresh")
-        
-        refresh_data = {
-            'grant_type': 'refresh_token',
-            'refresh_token': self.refresh_token,
-            'client_id': self.client_id,
-            'client_secret': self.client_secret
-        }
-        
-        headers = {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'Accept': 'application/json'
-        }
-        
-        try:
-            response = self.session.post(
-                self.token_endpoint,
-                data=refresh_data,
-                headers=headers,
-                timeout=30
-            )
-            response.raise_for_status()
-            
-            token_data = response.json()
-            new_access_token = token_data.get('access_token')
-            
-            if not new_access_token:
-                raise ValueError("No access token in refresh response")
-            
-            # Update tokens
-            self.access_token = new_access_token
-            
-            # Update refresh token if provided (some OAuth providers rotate them)
-            new_refresh_token = token_data.get('refresh_token')
-            if new_refresh_token:
-                self.refresh_token = new_refresh_token
-            
-            print("Successfully refreshed OAuth access token")
-            return new_access_token
-            
-        except requests.exceptions.RequestException as e:
-            print(f"Failed to refresh access token: {e}")
-            raise ValueError(f"Token refresh failed: {e}")
-    
     def _get_valid_access_token(self) -> str:
         """Get a valid access token, refreshing if necessary."""
-        if not self.access_token and self.refresh_token:
-            # No access token but we have refresh token - refresh it
-            return self._refresh_access_token()
-        elif not self.access_token:
-            raise ValueError("No access token or refresh token available")
-        
+        if not self.access_token:
+            # No access token - get one using refresh token
+            return self.get_access_token()
         return self.access_token
     
     def _get_headers(self) -> Dict[str, str]:
@@ -194,7 +183,8 @@ class OutreachConnector:
             if response.status_code == 401 and retry_on_auth_error and self.refresh_token:
                 print("Access token expired, attempting to refresh")
                 try:
-                    self._refresh_access_token()
+                    self.access_token = None  # Clear expired token
+                    self.get_access_token()   # Get new token
                     # Retry with new token
                     headers = self._get_headers()
                     response = self.session.get(url, headers=headers, params=params)
@@ -210,31 +200,35 @@ class OutreachConnector:
             raise
     
     def _apply_date_filters(self, params: Dict) -> Dict:
-        """Apply start/end date filters to API parameters using Outreach API format."""
+        """Apply start/end date filters to API parameters using correct Outreach API format."""
         if self.sync_start_date or self.sync_end_date:
             try:
-                # Build date range filter using Outreach API format: start_date..end_date
-                start_part = "neginf"  # negative infinity (no start limit)
-                end_part = "inf"       # positive infinity (no end limit)
+                # Use new Outreach API filter syntax (recommended approach)
+                # Old syntax: filter[createdAt]=2024-01-01..inf (still works but not recommended)
+                # New syntax: newFilterSyntax=true&filter[createdAt][gte]=2024-01-01T00:00:00Z (Z suffix REQUIRED)
+                
+                # Enable new filter syntax
+                params['newFilterSyntax'] = 'true'
                 
                 if self.sync_start_date:
-                    # Validate and format start date
+                    # Validate and format start date with REQUIRED Z timezone suffix
                     start_date = datetime.strptime(self.sync_start_date, '%Y-%m-%d')
-                    start_part = start_date.strftime('%Y-%m-%d')
+                    start_datetime = start_date.strftime('%Y-%m-%dT00:00:00Z')  # Z suffix is REQUIRED
+                    params['filter[createdAt][gte]'] = start_datetime
                 
                 if self.sync_end_date:
-                    # Validate and format end date
+                    # Validate and format end date with REQUIRED Z timezone suffix
                     end_date = datetime.strptime(self.sync_end_date, '%Y-%m-%d')
-                    end_part = end_date.strftime('%Y-%m-%d')
-                
-                # Create date range filter: start..end
-                date_range = f"{start_part}..{end_part}"
-                params['filter[createdAt]'] = date_range
-                
-                self.logger.info(f"Applied date filter: filter[createdAt]={date_range}")
+                    end_datetime = end_date.strftime('%Y-%m-%dT23:59:59Z')  # Z suffix is REQUIRED
+                    params['filter[createdAt][lte]'] = end_datetime
                 
             except ValueError as e:
-                self.logger.warning(f"Invalid date format in sync_start_date or sync_end_date: {e}")
+                print(f"⚠️ [WARNING] Invalid date format in sync_start_date or sync_end_date: {e}")
+                print(f"⚠️ [WARNING] Expected format: YYYY-MM-DD (e.g., 2024-01-01)")
+                print(f"⚠️ [WARNING] Falling back to sync all data without date filtering")
+                self.logger.warning(f"Invalid date format: {e}")
+        else:
+            pass
         
         return params
     
@@ -243,11 +237,17 @@ class OutreachConnector:
         if self.include_custom_fields:
             return record
         
-        # Remove custom fields (typically start with 'custom')
-        filtered_record = {}
-        for key, value in record.items():
-            if not key.startswith('custom'):
-                filtered_record[key] = value
+        # Filter custom fields from attributes
+        filtered_record = record.copy()
+        if 'attributes' in filtered_record:
+            original_attrs = filtered_record['attributes']
+            filtered_attrs = {}
+            
+            for key, value in original_attrs.items():
+                if not key.startswith('custom'):
+                    filtered_attrs[key] = value
+            
+            filtered_record['attributes'] = filtered_attrs
         
         return filtered_record
     
@@ -273,11 +273,13 @@ class OutreachConnector:
         params['page[size]'] = self.page_size
         next_url = endpoint
         
+        
         while next_url:
             response = self._make_request(next_url, params if next_url == endpoint else None)
             
-            # Yield data records
             data = response.get('data', [])
+            
+            # Yield data records
             for record in data:
                 yield record
             
@@ -352,6 +354,7 @@ class OutreachConnector:
         
         # Flatten and add all attributes
         flattened_attributes = self._flatten_dict(attributes)
+        
         for key, value in flattened_attributes.items():
             if value is None:
                 transformed[key] = None
@@ -370,6 +373,7 @@ class OutreachConnector:
         
         # Flatten and add relationship data  
         flattened_relationships = self._flatten_dict(relationships, 'rel')
+        
         for key, value in flattened_relationships.items():
             if isinstance(value, dict) and 'id' in value:
                 # Extract just the ID for foreign key references
@@ -383,101 +387,99 @@ class OutreachConnector:
         # Final safety check - ensure absolutely no lists remain
         transformed = self._ensure_no_lists(transformed)
         
-        # Debug logging to see what we're returning
-        for key, value in transformed.items():
-            if isinstance(value, list):
-                self.logger.error(f"ERROR: List found in final transformed data! Key: {key}, Value: {value}")
-        
         return transformed
     
     def sync_prospects(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         """Sync prospects (contacts) from Outreach."""
-        if not self.enable_prospects:
+        if not self.sync_all_tables:
             return
         
-        # Skip sync if no access token (for testing)
-        if not self.access_token:
-            self.logger.warning("No access token provided, skipping prospects sync")
-            # Return empty generator instead of None
-            return iter([])
+        # Token will be obtained automatically in _make_request if needed
         
         self.logger.info("Starting prospects sync")
         
         params = {}
-        if state.get('prospects_cursor'):
-            params['page[after]'] = state['prospects_cursor']
+        if state.get('prospect_cursor'):
+            params['page[after]'] = state['prospect_cursor']
         else:
             # Apply date filters for initial sync only
             params = self._apply_date_filters(params)
         
         try:
             records = self._paginate('/prospects', params)
-            limited_records = self._apply_record_limit(records, 'prospects')
+            limited_records = self._apply_record_limit(records, 'prospect')
             
+            record_count = 0
             for record in limited_records:
+                record_count += 1
+                
                 # Apply custom field filtering
                 filtered_record = self._should_include_custom_fields(record)
-                transformed = self._transform_record(filtered_record, 'prospects')
+                transformed = self._transform_record(filtered_record, 'prospect')
+                
                 yield {
-                    'table': 'prospects',
+                    'table': 'prospect',
                     'data': transformed,
                     'primary_key': ['id']
                 }
                 
                 # Update cursor
-                state['prospects_cursor'] = record.get('id')
+                state['prospect_cursor'] = record.get('id')
+            
+            self.logger.info(f"Completed prospects sync - {record_count} records processed")
+                
         except Exception as e:
             self.logger.warning(f"Failed to sync prospects: {e}")
             return
     
     def sync_accounts(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         """Sync accounts (companies) from Outreach."""
-        if not self.enable_accounts:
+        if not self.sync_all_tables:
             return
         
-        # Skip sync if no access token (for testing)
-        if not self.access_token:
-            self.logger.warning("No access token provided, skipping accounts sync")
-            return
+        # Token will be obtained automatically in _make_request if needed
         
         self.logger.info("Starting accounts sync")
         
         params = {}
-        if state.get('accounts_cursor'):
-            params['page[after]'] = state['accounts_cursor']
+        if state.get('account_cursor'):
+            params['page[after]'] = state['account_cursor']
         else:
             # Apply date filters for initial sync only
             params = self._apply_date_filters(params)
         
         try:
             records = self._paginate('/accounts', params)
-            limited_records = self._apply_record_limit(records, 'accounts')
+            limited_records = self._apply_record_limit(records, 'account')
             
+            record_count = 0
             for record in limited_records:
+                record_count += 1
+                
                 # Apply custom field filtering
                 filtered_record = self._should_include_custom_fields(record)
-                transformed = self._transform_record(filtered_record, 'accounts')
+                transformed = self._transform_record(filtered_record, 'account')
+                
                 yield {
-                    'table': 'accounts',
+                    'table': 'account',
                     'data': transformed,
                     'primary_key': ['id']
                 }
                 
                 # Update cursor
-                state['accounts_cursor'] = record.get('id')
+                state['account_cursor'] = record.get('id')
+                
         except Exception as e:
+            print(f"❌ [ERROR] Failed to sync accounts: {e}")
             self.logger.warning(f"Failed to sync accounts: {e}")
             return
     
     def sync_opportunities(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         """Sync opportunities (deals) from Outreach."""
-        if not self.enable_opportunities:
+        if not self.sync_all_tables:
             return
         
-        # Skip sync if no access token (for testing)
-        if not self.access_token:
-            self.logger.warning("No access token provided, skipping opportunities sync")
-            return
+        # Token will be obtained automatically in _make_request if needed
         
         self.logger.info("Starting opportunities sync")
         
@@ -508,179 +510,492 @@ class OutreachConnector:
             self.logger.warning(f"Failed to sync opportunities: {e}")
             return
     
-    def sync_activities(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
-        """Sync activities (emails, calls, tasks) from Outreach."""
-        if not self.enable_activities:
+    def sync_call(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync call records from Outreach."""
+        if not self.sync_all_tables:
             return
-        
-        # Skip sync if no access token (for testing)
-        if not self.access_token:
-            self.logger.warning("No access token provided, skipping activities sync")
-            return
-        
-        # Map activity types to their config flags
-        activity_configs = {
-            'calls': self.sync_calls,
-            'emails': self.sync_emails, 
-            'tasks': self.sync_tasks
-        }
-        
-        for activity_type, is_enabled in activity_configs.items():
-            if not is_enabled:
-                self.logger.info(f"Skipping {activity_type} sync (disabled in config)")
-                continue
             
-            self.logger.info(f"Starting {activity_type} sync")
+        # Token will be obtained automatically in _make_request if needed
             
-            params = {}
-            cursor_key = f'{activity_type}_cursor'
-            if state.get(cursor_key):
-                params['page[after]'] = state[cursor_key]
-            else:
-                # Apply date filters for initial sync only
-                params = self._apply_date_filters(params)
-            
-            try:
-                records = self._paginate(f'/{activity_type}', params)
-                limited_records = self._apply_record_limit(records, activity_type)
-                
-                for record in limited_records:
-                    # Apply custom field filtering
-                    filtered_record = self._should_include_custom_fields(record)
-                    transformed = self._transform_record(filtered_record, activity_type)
-                    yield {
-                        'table': activity_type,
-                        'data': transformed,
-                        'primary_key': ['id']
-                    }
-                    
-                    # Update cursor
-                    state[cursor_key] = record.get('id')
-            except Exception as e:
-                self.logger.warning(f"Failed to sync {activity_type}: {e}")
-                continue
-    
-    def sync_sequences(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
-        """Sync sequences (cadences) from Outreach."""
-        if not self.enable_sequences:
-            return
-        
-        # Skip sync if no access token (for testing)
-        if not self.access_token:
-            self.logger.warning("No access token provided, skipping sequences sync")
-            return
-        
-        self.logger.info("Starting sequences sync")
+        self.logger.info("Starting call sync")
         
         params = {}
-        if state.get('sequences_cursor'):
-            params['page[after]'] = state['sequences_cursor']
+        if state.get('call_cursor'):
+            params['page[after]'] = state['call_cursor']
         else:
-            # Apply date filters for initial sync only
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/calls', params)
+            limited_records = self._apply_record_limit(records, 'call')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'call')
+                yield {
+                    'table': 'call',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['call_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync call: {e}")
+            return
+    
+    def sync_call_disposition(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync call disposition records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting call_disposition sync")
+        
+        params = {}
+        if state.get('call_disposition_cursor'):
+            params['page[after]'] = state['call_disposition_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/callDispositions', params)
+            limited_records = self._apply_record_limit(records, 'call_disposition')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'call_disposition')
+                yield {
+                    'table': 'call_disposition',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['call_disposition_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync call_disposition: {e}")
+            return
+    
+    def sync_phone_number(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync phone number records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting phone_number sync")
+        
+        params = {}
+        if state.get('phone_number_cursor'):
+            params['page[after]'] = state['phone_number_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/phoneNumbers', params)
+            limited_records = self._apply_record_limit(records, 'phone_number')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'phone_number')
+                yield {
+                    'table': 'phone_number',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['phone_number_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync phone_number: {e}")
+            return
+    
+    def sync_sequence(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync sequence records from Outreach."""
+        if not self.sync_all_tables:
+            return
+        
+        # Token will be obtained automatically in _make_request if needed
+        
+        self.logger.info("Starting sequence sync")
+        
+        params = {}
+        if state.get('sequence_cursor'):
+            params['page[after]'] = state['sequence_cursor']
+        else:
             params = self._apply_date_filters(params)
         
         try:
             records = self._paginate('/sequences', params)
-            limited_records = self._apply_record_limit(records, 'sequences')
+            limited_records = self._apply_record_limit(records, 'sequence')
             
             for record in limited_records:
-                # Apply custom field filtering
                 filtered_record = self._should_include_custom_fields(record)
-                transformed = self._transform_record(filtered_record, 'sequences')
+                transformed = self._transform_record(filtered_record, 'sequence')
                 yield {
-                    'table': 'sequences',
+                    'table': 'sequence',
                     'data': transformed,
                     'primary_key': ['id']
                 }
-                
-                # Update cursor
-                state['sequences_cursor'] = record.get('id')
+                state['sequence_cursor'] = record.get('id')
         except Exception as e:
-            self.logger.warning(f"Failed to sync sequences: {e}")
+            self.logger.warning(f"Failed to sync sequence: {e}")
+            return
+    
+    def sync_sequence_state(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync sequence state records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting sequence_state sync")
+        
+        params = {}
+        if state.get('sequence_state_cursor'):
+            params['page[after]'] = state['sequence_state_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/sequenceStates', params)
+            limited_records = self._apply_record_limit(records, 'sequence_state')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'sequence_state')
+                yield {
+                    'table': 'sequence_state',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['sequence_state_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync sequence_state: {e}")
+            return
+    
+    def sync_sequence_step(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync sequence step records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting sequence_step sync")
+        
+        params = {}
+        if state.get('sequence_step_cursor'):
+            params['page[after]'] = state['sequence_step_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/sequenceSteps', params)
+            limited_records = self._apply_record_limit(records, 'sequence_step')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'sequence_step')
+                yield {
+                    'table': 'sequence_step',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['sequence_step_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync sequence_step: {e}")
+            return
+    
+    def sync_sequence_template(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync sequence template records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting sequence_template sync")
+        
+        params = {}
+        if state.get('sequence_template_cursor'):
+            params['page[after]'] = state['sequence_template_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/sequenceTemplates', params)
+            limited_records = self._apply_record_limit(records, 'sequence_template')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'sequence_template')
+                yield {
+                    'table': 'sequence_template',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['sequence_template_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync sequence_template: {e}")
+            return
+    
+    def sync_task(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync task records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting task sync")
+        
+        params = {}
+        if state.get('task_cursor'):
+            params['page[after]'] = state['task_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/tasks', params)
+            limited_records = self._apply_record_limit(records, 'task')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'task')
+                yield {
+                    'table': 'task',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['task_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync task: {e}")
+            return
+    
+    def sync_task_priority(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync task priority records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting task_priority sync")
+        
+        params = {}
+        if state.get('task_priority_cursor'):
+            params['page[after]'] = state['task_priority_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/taskPriorities', params)
+            limited_records = self._apply_record_limit(records, 'task_priority')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'task_priority')
+                yield {
+                    'table': 'task_priority',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['task_priority_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync task_priority: {e}")
+            return
+    
+    def sync_team(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync team records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting team sync")
+        
+        params = {}
+        if state.get('team_cursor'):
+            params['page[after]'] = state['team_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/teams', params)
+            limited_records = self._apply_record_limit(records, 'team')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'team')
+                yield {
+                    'table': 'team',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['team_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync team: {e}")
+            return
+    
+    def sync_template(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync template records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting template sync")
+        
+        params = {}
+        if state.get('template_cursor'):
+            params['page[after]'] = state['template_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/templates', params)
+            limited_records = self._apply_record_limit(records, 'template')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'template')
+                yield {
+                    'table': 'template',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['template_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync template: {e}")
+            return
+    
+    def sync_users(self, state: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+        """Sync users records from Outreach."""
+        if not self.sync_all_tables:
+            return
+            
+        # Token will be obtained automatically in _make_request if needed
+            
+        self.logger.info("Starting users sync")
+        
+        params = {}
+        if state.get('users_cursor'):
+            params['page[after]'] = state['users_cursor']
+        else:
+            params = self._apply_date_filters(params)
+        
+        try:
+            records = self._paginate('/users', params)
+            limited_records = self._apply_record_limit(records, 'users')
+            
+            for record in limited_records:
+                filtered_record = self._should_include_custom_fields(record)
+                transformed = self._transform_record(filtered_record, 'users')
+                yield {
+                    'table': 'users',
+                    'data': transformed,
+                    'primary_key': ['id']
+                }
+                state['users_cursor'] = record.get('id')
+        except Exception as e:
+            self.logger.warning(f"Failed to sync users: {e}")
             return
     
     def get_schema_tables(self) -> List[Dict[str, Any]]:
         """
-        Return dynamic schema with only primary keys defined.
+        Return fixed schema for all 14 Outreach tables.
         Let Fivetran infer column types from actual data.
         """
-        tables = []
-        
-        # Define minimal schemas - only primary keys, let Fivetran infer the rest
-        if self.enable_prospects:
-            tables.append({"table": "prospects", "primary_key": ["id"]})
-        
-        if self.enable_accounts:
-            tables.append({"table": "accounts", "primary_key": ["id"]})
-        
-        if self.enable_opportunities: 
-            tables.append({"table": "opportunities", "primary_key": ["id"]})
-        
-        if self.enable_activities:
-            # Activity tables - each activity type gets its own table
-            tables.extend([
-                {"table": "calls", "primary_key": ["id"]},
-                {"table": "emails", "primary_key": ["id"]}, 
-                {"table": "tasks", "primary_key": ["id"]}
-            ])
-        
-        if self.enable_sequences:
-            tables.append({"table": "sequences", "primary_key": ["id"]})
-        
-        return tables
+        if not self.sync_all_tables:
+            return []
+            
+        # Fixed list of all 14 tables - no configuration needed
+        return [
+            {"table": "account", "primary_key": ["id"]},
+            {"table": "call", "primary_key": ["id"]},
+            {"table": "call_disposition", "primary_key": ["id"]},
+            {"table": "phone_number", "primary_key": ["id"]},
+            {"table": "prospect", "primary_key": ["id"]},
+            {"table": "sequence", "primary_key": ["id"]},
+            {"table": "sequence_state", "primary_key": ["id"]},
+            {"table": "sequence_step", "primary_key": ["id"]},
+            {"table": "sequence_template", "primary_key": ["id"]},
+            {"table": "task", "primary_key": ["id"]},
+            {"table": "task_priority", "primary_key": ["id"]},
+            {"table": "team", "primary_key": ["id"]},
+            {"table": "template", "primary_key": ["id"]},
+            {"table": "users", "primary_key": ["id"]}
+        ]
 
 
 # Fivetran SDK Integration
 def schema(configuration: Dict[str, Any]):
     '''Return schema for all tables.'''
-    outreach_connector = OutreachConnector(configuration)
+    # Schema doesn't need state, but we pass an empty state to maintain consistency
+    outreach_connector = OutreachConnector(configuration, {})
     return outreach_connector.get_schema_tables()
 
 def update(configuration: Dict[str, Any], state: Dict[str, Any]):
-    '''Main update function called by Fivetran.'''
-    outreach_connector = OutreachConnector(configuration)
+    '''Main update function called by Fivetran - syncs all 14 fixed tables.'''
+    
+    outreach_connector = OutreachConnector(configuration, state)
+    
+    # Check if we have access token or refresh token
+    if not outreach_connector.access_token and not outreach_connector.refresh_token:
+        print(f"❌ [CRITICAL] No access token or refresh token available!")
+        print(f"❌ [CRITICAL] This will prevent API calls from working.")
+        print(f"❌ [CRITICAL] Available config: {[k for k in configuration.keys() if 'token' in k.lower()]}")
+    else:
+        print(f"✅ [INFO] Authentication available - access_token: {bool(outreach_connector.access_token)}, refresh_token: {bool(outreach_connector.refresh_token)}")
     
     try:
-        # Use print for debugging instead of log to avoid SDK issues
-        print("Starting Outreach data sync")
+        print("Starting Outreach data sync for all 14 fixed tables")
         
-        # Sync prospects
-        prospects_results = outreach_connector.sync_prospects(state)
-        if prospects_results is not None:
-            for result in prospects_results:
-                yield op.upsert(result['table'], result['data'])
+        # All 14 tables in the required order
+        sync_methods = [
+            ('account', outreach_connector.sync_accounts),
+            ('call', outreach_connector.sync_call),
+            ('call_disposition', outreach_connector.sync_call_disposition),
+            ('phone_number', outreach_connector.sync_phone_number),
+            ('prospect', outreach_connector.sync_prospects),
+            ('sequence', outreach_connector.sync_sequence),
+            ('sequence_state', outreach_connector.sync_sequence_state),
+            ('sequence_step', outreach_connector.sync_sequence_step),
+            ('sequence_template', outreach_connector.sync_sequence_template),
+            ('task', outreach_connector.sync_task),
+            ('task_priority', outreach_connector.sync_task_priority),
+            ('team', outreach_connector.sync_team),
+            ('template', outreach_connector.sync_template),
+            ('users', outreach_connector.sync_users)
+        ]
         
-        # Sync accounts  
-        accounts_results = outreach_connector.sync_accounts(state)
-        if accounts_results is not None:
-            for result in accounts_results:
-                yield op.upsert(result['table'], result['data'])
         
-        # Sync opportunities
-        opportunities_results = outreach_connector.sync_opportunities(state)
-        if opportunities_results is not None:
-            for result in opportunities_results:
-                yield op.upsert(result['table'], result['data'])
+        for table_name, sync_method in sync_methods:
+            print(f"\n🔄 [INFO] ===== Starting {table_name} table sync =====")
+            try:
+                results = sync_method(state)
+                if results is not None:
+                    result_count = 0
+                    for result in results:
+                        result_count += 1
+                        yield op.upsert(result['table'], result['data'])
+                    
+                    # Checkpoint after each table to save progress and token updates
+                    yield op.checkpoint(state)
+                    print(f"✅ [SUCCESS] Completed {table_name} sync - {result_count} records processed")
+                else:
+                    print(f"⚠️ [WARNING] {table_name} sync returned None - no data processed")
+                    
+            except Exception as table_error:
+                print(f"❌ [ERROR] Failed to sync {table_name}: {table_error}")
+                # Continue with other tables even if one fails
+                continue
+            
+            print(f"🔄 [INFO] ===== Finished {table_name} table sync =====\n")
         
-        # Sync activities
-        activities_results = outreach_connector.sync_activities(state)
-        if activities_results is not None:
-            for result in activities_results:
-                yield op.upsert(result['table'], result['data'])
-        
-        # Sync sequences
-        sequences_results = outreach_connector.sync_sequences(state)
-        if sequences_results is not None:
-            for result in sequences_results:
-                yield op.upsert(result['table'], result['data'])
-        
-        # Checkpoint at the end
+        # Final checkpoint at the end
         yield op.checkpoint(state)
         
-        print("Outreach data sync completed successfully")
+        print(f"✅ [SUCCESS] Outreach data sync completed successfully for all 14 tables")
         
     except Exception as e:
-        print(f"Sync failed: {e}")
+        print(f"❌ [CRITICAL ERROR] Sync failed: {e}")
+        print(f"❌ [CRITICAL ERROR] Exception type: {type(e).__name__}")
+        import traceback
+        print(f"❌ [CRITICAL ERROR] Full traceback: {traceback.format_exc()}")
         raise
 
 # Create connector instance

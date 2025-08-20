@@ -10,7 +10,7 @@ This is a Fivetran SDK connector for Outreach, a sales engagement platform. The 
 - OAuth 2.0 authentication with Outreach API
 - Incremental data syncing with cursor-based pagination
 - Rate limiting and error handling
-- Configurable sync options for different data types
+- Fixed 14-table sync (no configuration needed)
 - JSON API 1.0 specification compliance
 
 ## Development Environment
@@ -59,9 +59,11 @@ if __name__ == "__main__":
 ### Main Components
 
 - `connector.py` - Main connector implementation with OutreachConnector class
+- `simple_deploy.py` - Web deployment interface for programmatic deployment
+- `deploy.py` - Command-line deployment tool (alternative)
 - `oauth_handler.py` - OAuth 2.0 authentication handler
 - `configuration.json` - Configuration schema for Fivetran (credentials encrypted)
-- `requirements.txt` - Python dependencies
+- `requirements.txt` - Python dependencies (with Fivetran-specific restrictions)
 
 ### Fivetran SDK Operations
 
@@ -90,13 +92,22 @@ if __name__ == "__main__":
 - `OutreachConnector`: Main connector class handling data sync
 - `OutreachOAuthHandler`: OAuth authentication management
 
-### Supported Data Types
+### Supported Data Types (Fixed 14 Tables)
 
-- **Prospects**: Contacts/leads from Outreach
-- **Accounts**: Companies/organizations  
-- **Opportunities**: Sales deals/opportunities
-- **Activities**: Emails, calls, tasks
-- **Sequences**: Sales cadences/sequences
+- **account**: Company/organization records
+- **call**: Call activity records  
+- **call_disposition**: Call outcome classifications
+- **phone_number**: Phone number records
+- **prospect**: Contact/lead records
+- **sequence**: Sales cadence definitions
+- **sequence_state**: Prospect sequence enrollment states
+- **sequence_step**: Individual sequence step definitions
+- **sequence_template**: Sequence email templates
+- **task**: Task/activity records
+- **task_priority**: Task priority classifications
+- **team**: Sales team records
+- **template**: Email template records
+- **users**: User account records
 
 ## Common Commands
 
@@ -124,8 +135,11 @@ python oauth_handler.py
 
 **Deployment:**
 ```bash
-# Deploy to Fivetran
-fivetran deploy --api-key <API_KEY> --destination <DEST> --connection <CONN>
+# Web interface (recommended for development team)
+venv/bin/python simple_deploy.py
+
+# CLI deployment with explicit API key (required)
+venv/bin/fivetran deploy --api-key <API_KEY> --destination <DEST> --connection <CONN> --configuration config.json --force
 ```
 
 ## Configuration
@@ -139,9 +153,10 @@ The connector uses `configuration.json` for Fivetran configuration schema:
 **Optional:**
 - `access_token`: OAuth access token (Fivetran standard naming)
 - `refresh_token`: OAuth refresh token (Fivetran standard naming)
-- `sync_*`: Boolean flags to enable/disable specific data types
+- `sync_all_tables`: Always "true" - syncs all 14 fixed tables
 - `page_size`: API pagination size (default: 100)
 - `rate_limit_requests_per_minute`: API rate limit (default: 60)
+- `sync_start_date`: Start date for data sync (default: automatically set to 30 days ago)
 
 ## Fivetran SDK Development Guidelines
 
@@ -153,6 +168,7 @@ The connector uses `configuration.json` for Fivetran configuration schema:
 - Use Python type hints and detailed docstrings
 - Convert lists to JSON strings (Fivetran requirement)
 - Use UTC timestamps in ISO format
+- Always sync all 14 tables (no configuration options)
 
 **Code Style:**
 - Follow Python PEP 8 conventions
@@ -215,8 +231,12 @@ The connector uses `configuration.json` for Fivetran configuration schema:
 - Review Fivetran logs for errors
 - Use explicit error messages in logging
 
-**Debugging Tips:**
-- Use `fivetran reset` to clear state between runs
-- Add explicit logging with error context
-- Test individual sync methods separately
+**Deployment & Debugging Tips:**
+- Use `venv/bin/python` to avoid shell alias issues
+- Pass `--api-key` explicitly to prevent interactive prompts
+- Use destination names (not IDs) for deployment
+- Connection names must follow `[a-z_][a-z0-9_]*` pattern
+- Monitor console output during web interface deployment
+- Use `fivetran reset` to clear state between debug runs
+- Test with dry run before actual deployment
 - Validate data transformation output format

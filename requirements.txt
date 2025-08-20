@@ -1,9 +1,14 @@
 # Fivetran SDK Connector for Outreach Dependencies
 # Note: Requires Python 3.9-3.12 (Fivetran SDK not compatible with 3.13+)
 
-# Additional dependencies needed
+# Required by Fivetran production environment
+flask==3.1.2
+flask_cors==4.0.0
+
+# Core dependencies
 urllib3==2.5.0
 
-# Core dependencies are provided by Fivetran runtime:
+# Fivetran runtime provides:
 # - requests (latest version available)
 # - fivetran-connector-sdk (latest version available)
+# - python-dotenv (available in runtime)
